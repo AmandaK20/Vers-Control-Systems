@@ -1,5 +1,6 @@
 # Classification part: 9 classifiers x 2 tasks (fraud detection, late delivery)
-# Each "# %%" block = one notebook cell. Metrics: accuracy, recall, F1.
+# Each "# %%" block = one notebook cell.
+# Metrics: accuracy, precision, recall, F1, ROC-AUC (same columns as nn_results.csv).
 # Uses the team's shared preprocessing: get_task_splits(df, task, seed=42)
 # Run from the repo root:  python src/classification_models.py
 
@@ -9,7 +10,8 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 from preprocessing import load_and_prepare_base, get_task_splits
-from sklearn.metrics import (accuracy_score, recall_score, f1_score,
+from sklearn.metrics import (accuracy_score, precision_score, recall_score,
+                             f1_score, roc_auc_score,
                              confusion_matrix, ConfusionMatrixDisplay)
 from sklearn.linear_model import LogisticRegression
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
@@ -56,6 +58,12 @@ def get_models(pos_weight):
     }
 
 # %% 5. Train and evaluate on one task
+def get_scores(model, X):
+    """Continuous scores for ROC-AUC (SVC has no predict_proba by default)."""
+    if hasattr(model, "predict_proba"):
+        return model.predict_proba(X)[:, 1]
+    return model.decision_function(X)
+
 def run_task(task_name):
     # Shared split: data is already imputed, scaled and encoded
     Xtr_s, Xte_s, ytr, yte = get_task_splits(df, task_name, seed=RANDOM_STATE)
@@ -72,13 +80,17 @@ def run_task(task_name):
             model.fit(Xtr_s, ytr)
         p = model.predict(Xte_s)
         preds[name] = p
-        rows.append({"task": task_name, "model": name,
+        train_time = round(time.time() - t0, 1)
+        rows.append({"model": name, "task": task_name,
+                     "task_type": "classification", "split_seed": RANDOM_STATE,
                      "accuracy": accuracy_score(yte, p),
+                     "precision": precision_score(yte, p, zero_division=0),
                      "recall": recall_score(yte, p),
-                     "f1": f1_score(yte, p),
-                     "train_time_s": round(time.time() - t0, 1)})
-        print(f"{task_name:14s} {name:20s} F1={rows[-1]['f1']:.3f}  "
-              f"({rows[-1]['train_time_s']}s)")
+                     "f1_score": f1_score(yte, p),
+                     "roc_auc": roc_auc_score(yte, get_scores(model, Xte_s)),
+                     "mae": None, "rmse": None, "r2": None})
+        print(f"{task_name:14s} {name:20s} F1={rows[-1]['f1_score']:.3f}  "
+              f"({train_time}s)")
     return pd.DataFrame(rows), preds, yte
 
 # %% 6. Run both tasks
@@ -91,7 +103,7 @@ print(results.round(4).to_string(index=False))
 
 # %% 7. Comparison charts (one per task)
 for task in ["fraud", "late_delivery"]:
-    sub = results[results["task"] == task].set_index("model")[["accuracy", "recall", "f1"]]
+    sub = results[results["task"] == task].set_index("model")[["accuracy", "recall", "f1_score"]]
     sub.plot(kind="bar", figsize=(10, 5))
     plt.title(f"Classifier comparison: {task}")
     plt.ylabel("Score"); plt.ylim(0, 1.05); plt.xticks(rotation=45, ha="right")
@@ -102,7 +114,7 @@ for task in ["fraud", "late_delivery"]:
 # %% 8. Confusion matrix of the best model (by F1) for each task
 for task, preds, yte in [("fraud", fraud_preds, fraud_yte),
                          ("late_delivery", late_preds, late_yte)]:
-    best = results[results["task"] == task].sort_values("f1", ascending=False).iloc[0]["model"]
+    best = results[results["task"] == task].sort_values("f1_score", ascending=False).iloc[0]["model"]
     ConfusionMatrixDisplay(confusion_matrix(yte, preds[best])).plot(cmap="Blues")
     plt.title(f"{task}: {best}")
     plt.savefig(f"results/confusion_{task}.png", dpi=150)
