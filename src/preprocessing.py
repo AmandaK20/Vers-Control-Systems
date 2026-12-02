@@ -105,9 +105,10 @@ def get_task_splits(df: pd.DataFrame, task: str, seed: int = SEED):
             ]), num_cols),
             ('cat', Pipeline([
                 ('imputer', SimpleImputer(strategy='most_frequent')),
-                ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False))
+                ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=True, dtype=np.float32))
             ]), cat_cols)
-        ]
+        ],
+        sparse_threshold=1.0
     )
 
     X_train_proc = preprocessor.fit_transform(X_train).astype(np.float32)
