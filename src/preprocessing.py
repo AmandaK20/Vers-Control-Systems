@@ -58,8 +58,15 @@ def load_and_prepare_base(filepath: str = 'data/DataCoSupplyChainDataset.csv') -
 
 def get_task_splits(df: pd.DataFrame, task: str, seed: int = SEED):
     """
-    Returns preprocessed (X_train, X_test, y_train, y_test) using an 80/20 split
-    with random_state=42 (stratified for classification tasks).
+    Returns preprocessed (X_train, X_test, y_train, y_test).
+
+    Uses an 80/20 split with random_state=42 (stratified for classification).
+    Categorical features are one-hot encoded to a SciPy sparse matrix to keep
+    high-cardinality feature sets memory-efficient. Imputers, encoders, and
+    scalers are fitted on X_train only.
+    
+    Note: models that require dense arrays must convert only the data they
+    need (ideally in batches) rather than densifying the complete dataset.
     """
     if task == 'fraud':
         y = df['target_fraud'].values
@@ -97,9 +104,14 @@ def get_task_splits(df: pd.DataFrame, task: str, seed: int = SEED):
             ]), num_cols),
             ('cat', Pipeline([
                 ('imputer', SimpleImputer(strategy='most_frequent')),
-                ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False))
+                ('onehot', OneHotEncoder(
+                    handle_unknown='ignore',
+                    sparse_output=True,
+                    dtype=np.float32
+                ))
             ]), cat_cols)
-        ]
+        ],
+        sparse_threshold=1.0
     )
 
     X_train_proc = preprocessor.fit_transform(X_train).astype(np.float32)
