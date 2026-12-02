@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
-from torch.utils.data import TensorDataset, DataLoader
+from scipy import sparse
 from sklearn.metrics import (
     accuracy_score, precision_score, recall_score, f1_score, roc_auc_score,
     mean_absolute_error, mean_squared_error, r2_score
@@ -36,11 +36,26 @@ class TabularMLP(nn.Module):
         return self.net(x).squeeze(-1)
 
 
+def _dense_batch(matrix, indices):
+    batch = matrix[indices]
+    if sparse.issparse(batch):
+        batch = batch.toarray()
+    return np.asarray(batch, dtype=np.float32)
+
+
+def _predict_in_batches(model, X, batch_size: int = 2048):
+    outputs = []
+    model.eval()
+    with torch.no_grad():
+        for start in range(0, X.shape[0], batch_size):
+            indices = np.arange(start, min(start + batch_size, X.shape[0]))
+            xb = torch.from_numpy(_dense_batch(X, indices)).to(DEVICE)
+            outputs.append(model(xb).cpu().numpy())
+    return np.concatenate(outputs)
+
+
 def train_and_evaluate(df: pd.DataFrame, task: str, task_type: str, epochs: int = 10, batch_size: int = 512):
     X_train, X_test, y_train, y_test = get_task_splits(df, task=task, seed=SEED)
-
-    train_ds = TensorDataset(torch.tensor(X_train), torch.tensor(y_train, dtype=torch.float32))
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True)
 
     model = TabularMLP(input_dim=X_train.shape[1]).to(DEVICE)
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
@@ -53,18 +68,22 @@ def train_and_evaluate(df: pd.DataFrame, task: str, task_type: str, epochs: int 
     else:
         criterion = nn.MSELoss()
 
-    model.train()
+    sample_indices = np.arange(X_train.shape[0])
     for _ in range(epochs):
-        for xb, yb in train_loader:
-            xb, yb = xb.to(DEVICE), yb.to(DEVICE)
+        np.random.shuffle(sample_indices)
+        model.train()
+        for start in range(0, len(sample_indices), batch_size):
+            batch_indices = sample_indices[start:start + batch_size]
+            if len(batch_indices) == 1:
+                continue
+            xb = torch.from_numpy(_dense_batch(X_train, batch_indices)).to(DEVICE)
+            yb = torch.as_tensor(y_train[batch_indices], dtype=torch.float32, device=DEVICE)
             optimizer.zero_grad()
             loss = criterion(model(xb), yb)
             loss.backward()
             optimizer.step()
 
-    model.eval()
-    with torch.no_grad():
-        raw_out = model(torch.tensor(X_test, device=DEVICE)).cpu().numpy()
+    raw_out = _predict_in_batches(model, X_test)
 
     result = {
         'model': 'Neural Network (MLP)',
