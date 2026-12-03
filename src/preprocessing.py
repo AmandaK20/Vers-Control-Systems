@@ -88,7 +88,7 @@ def get_task_splits(df: pd.DataFrame, task: str, seed: int = SEED):
         y = df['target_sales'].values
         drop_cols = BASE_DROP_COLS + SALES_LEAKAGE_COLS
         stratify = None
-   elif task == 'product_quantity':
+  elif task == 'product_quantity':
         y = df['target_quantity'].values
         drop_cols = BASE_DROP_COLS + QUANTITY_LEAKAGE_COLS
         stratify = None
