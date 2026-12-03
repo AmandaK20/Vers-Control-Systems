@@ -37,7 +37,14 @@ PROFIT_LEAKAGE_COLS = [
     'Benefit per order', 'Order Item Profit Ratio'
 ]
 
-
+QUANTITY_LEAKAGE_COLS = [
+    'Order Item Quantity',
+    'Sales',
+    'Sales per customer',
+    'Order Item Total',
+    'Order Item Profit Ratio',
+    'Benefit per order'
+]
 def load_and_prepare_base(filepath: str = 'data/DataCoSupplyChainDataset.csv') -> pd.DataFrame:
     df = pd.read_csv(filepath, encoding='latin1')
 
@@ -46,6 +53,7 @@ def load_and_prepare_base(filepath: str = 'data/DataCoSupplyChainDataset.csv') -
     df['target_late_delivery'] = df['Late_delivery_risk'].astype(int)
     df['target_sales'] = df['Sales'].astype(float)
     df['target_profit'] = df['Benefit per order'].astype(float)
+    df['target_quantity'] = df['Order Item Quantity'].astype(float)
 
     # Temporal features from order timestamp
     order_dt = pd.to_datetime(df['order date (DateOrders)'])
@@ -80,6 +88,10 @@ def get_task_splits(df: pd.DataFrame, task: str, seed: int = SEED):
         y = df['target_sales'].values
         drop_cols = BASE_DROP_COLS + SALES_LEAKAGE_COLS
         stratify = None
+    elif task == 'product_quantity':
+       y = df['target_quantity'].values
+      drop_cols = BASE_DROP_COLS + QUANTITY_LEAKAGE_COLS
+      stratify = None
     elif task == 'benefit_per_order':
         y = df['target_profit'].values
         drop_cols = BASE_DROP_COLS + PROFIT_LEAKAGE_COLS
