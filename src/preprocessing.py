@@ -10,7 +10,7 @@ SEED = 42
 
 BASE_DROP_COLS = [
     # Targets & post-outcome columns
-    'target_fraud', 'target_late_delivery', 'target_sales', 'target_profit',
+    'target_fraud', 'target_late_delivery', 'target_sales', 'target_profit', 'target_qunatity',
     'Order Status', 'Delivery Status', 'Late_delivery_risk',
     'Days for shipping (real)', 'shipping date (DateOrders)',
     # Constant / 100% missing
