@@ -37,10 +37,7 @@ class TabularMLP(nn.Module):
 
 
 def _dense_batch(matrix, indices):
-    """
-    Convert only the requested sparse rows to dense float32 arrays.
-    This keeps the full preprocessed dataset sparse in memory.
-    """
+    """Densify only selected rows so the full feature matrix stays sparse."""
     batch = matrix[indices]
     if sparse.issparse(batch):
         batch = batch.toarray()
@@ -78,28 +75,23 @@ def train_and_evaluate(
     else:
         criterion = nn.MSELoss()
 
-    # Densify one mini-batch at a time. Do not call .toarray() on all of X_train.
     sample_indices = np.arange(X_train.shape[0])
     for _ in range(epochs):
         np.random.shuffle(sample_indices)
         model.train()
         for start in range(0, len(sample_indices), batch_size):
             batch_indices = sample_indices[start:start + batch_size]
-
             # BatchNorm needs at least two rows while training.
             if len(batch_indices) == 1:
                 continue
-
             xb = torch.from_numpy(_dense_batch(X_train, batch_indices)).to(DEVICE)
             yb = torch.as_tensor(y_train[batch_indices], dtype=torch.float32, device=DEVICE)
-
             optimizer.zero_grad()
             loss = criterion(model(xb), yb)
             loss.backward()
             optimizer.step()
 
     raw_out = _predict_in_batches(model, X_test)
-
     result = {
         'model': 'Neural Network (MLP)',
         'task': task,
@@ -116,17 +108,12 @@ def train_and_evaluate(
             'recall': round(recall_score(y_test, preds, zero_division=0), 4),
             'f1_score': round(f1_score(y_test, preds, zero_division=0), 4),
             'roc_auc': round(roc_auc_score(y_test, probs), 4),
-            'mae': np.nan,
-            'rmse': np.nan,
-            'r2': np.nan
+            'mae': np.nan, 'rmse': np.nan, 'r2': np.nan
         })
     else:
         result.update({
-            'accuracy': np.nan,
-            'precision': np.nan,
-            'recall': np.nan,
-            'f1_score': np.nan,
-            'roc_auc': np.nan,
+            'accuracy': np.nan, 'precision': np.nan, 'recall': np.nan,
+            'f1_score': np.nan, 'roc_auc': np.nan,
             'mae': round(mean_absolute_error(y_test, raw_out), 4),
             'rmse': round(root_mean_squared_error(y_test, raw_out), 4),
             'r2': round(r2_score(y_test, raw_out), 4)
@@ -144,14 +131,13 @@ def main():
         ('fraud', 'classification'),
         ('late_delivery', 'classification'),
         ('sales', 'regression'),
-        ('benefit_per_order', 'regression')
+        ('product_quantity', 'regression')
     ]
 
-    results = [train_and_evaluate(df, task, t_type) for task, t_type in tasks]
-    results_df = pd.DataFrame(results)
-    results_df.to_csv('results/nn_results.csv', index=False)
+    results = [train_and_evaluate(df, task, task_type) for task, task_type in tasks]
+    pd.DataFrame(results).to_csv('results/nn_results.csv', index=False)
     print("\nSaved all NN results to results/nn_results.csv")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
