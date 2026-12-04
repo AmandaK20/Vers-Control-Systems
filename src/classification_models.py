@@ -1,17 +1,19 @@
-# Classification part: 9 classifiers x 2 tasks (fraud detection, late delivery)
-# Each "# %%" block = one notebook cell.
-# Metrics: accuracy, precision, recall, F1, ROC-AUC (same columns as nn_results.csv).
-# Uses the team's shared preprocessing: get_task_splits(df, task, seed=42)
-# Run from the repo root:  python src/classification_models.py
+# Classification part: 9 classifiers x 2 tasks (fraud, late delivery)
+# Uses the team's shared preprocessing (src/preprocessing.py), which already
+# imputes, scales numeric columns and one-hot encodes (sparse output).
+#
+# Run from the repo root:   python3 src/classification_models.py
+# Metrics: accuracy, recall, F1. Results -> results/classification_results.csv
 
-# %% 1. Imports and settings
-import os, time
+import os
+import time
 import numpy as np
 import pandas as pd
+import matplotlib
+matplotlib.use("Agg")                      # save charts without opening windows
 import matplotlib.pyplot as plt
-from preprocessing import load_and_prepare_base, get_task_splits
-from sklearn.metrics import (accuracy_score, precision_score, recall_score,
-                             f1_score, roc_auc_score,
+from scipy import sparse
+from sklearn.metrics import (accuracy_score, recall_score, f1_score,
                              confusion_matrix, ConfusionMatrixDisplay)
 from sklearn.linear_model import LogisticRegression
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
@@ -22,22 +24,16 @@ from sklearn.ensemble import RandomForestClassifier, ExtraTreesClassifier
 from sklearn.tree import DecisionTreeClassifier
 from xgboost import XGBClassifier
 
-RANDOM_STATE = 42                            # same seed as the team
-SLOW_SUBSAMPLE = 20000                       # SVM and kNN train on a subsample
+from preprocessing import load_and_prepare_base, get_task_splits, SEED
+
+TASKS = ["fraud", "late_delivery"]         # must match the names in preprocessing.py
+DENSE_ONLY = {"Gaussian NB", "LDA"}        # these two cannot take sparse input
+SLOW_SUBSAMPLE = 20000                     # SVM and kNN train on a subsample
+DENSE_SUBSAMPLE = 20000                    # GNB and LDA train on a dense subsample
+PREDICT_CHUNK = 10000                      # predict dense models in chunks (memory)
 os.makedirs("results", exist_ok=True)
 
-# %% 2. Load data (targets are built inside load_and_prepare_base)
-df = load_and_prepare_base()                 # reads data/DataCoSupplyChainDataset.csv
-print(df.shape)
-print("Fraud rate:", df["target_fraud"].mean().round(4))
-print("Late rate :", df["target_late_delivery"].mean().round(4))
 
-# %% 3. Preprocessing
-# Handled by get_task_splits in src/preprocessing.py:
-# leakage removal, 80/20 stratified split (random_state=42), and
-# imputing / scaling / one-hot encoding fitted on the training set only.
-
-# %% 4. Models
 def get_models(pos_weight):
     return {
         "Logistic Regression": LogisticRegression(max_iter=1000, class_weight="balanced"),
@@ -47,84 +43,92 @@ def get_models(pos_weight):
         "kNN": KNeighborsClassifier(n_neighbors=5),
         "Random Forest": RandomForestClassifier(n_estimators=100, n_jobs=-1,
                                                 class_weight="balanced",
-                                                random_state=RANDOM_STATE),
+                                                random_state=SEED),
         "Extra Trees": ExtraTreesClassifier(n_estimators=100, n_jobs=-1,
                                             class_weight="balanced",
-                                            random_state=RANDOM_STATE),
+                                            random_state=SEED),
         "XGBoost": XGBClassifier(eval_metric="logloss", scale_pos_weight=pos_weight,
-                                 n_jobs=-1, random_state=RANDOM_STATE),
+                                 n_jobs=-1, random_state=SEED),
         "Decision Tree": DecisionTreeClassifier(class_weight="balanced",
-                                                random_state=RANDOM_STATE),
+                                                random_state=SEED),
     }
 
-# %% 5. Train and evaluate on one task
-def get_scores(model, X):
-    """Continuous scores for ROC-AUC (SVC has no predict_proba by default)."""
-    if hasattr(model, "predict_proba"):
-        return model.predict_proba(X)[:, 1]
-    return model.decision_function(X)
 
-def run_task(task_name):
-    # Shared split: data is already imputed, scaled and encoded
-    Xtr_s, Xte_s, ytr, yte = get_task_splits(df, task_name, seed=RANDOM_STATE)
+def to_dense(M):
+    return M.toarray() if sparse.issparse(M) else np.asarray(M)
+
+
+def predict_dense_in_chunks(model, X):
+    out = []
+    for start in range(0, X.shape[0], PREDICT_CHUNK):
+        out.append(model.predict(to_dense(X[start:start + PREDICT_CHUNK])))
+    return np.concatenate(out)
+
+
+def run_task(df, task):
+    Xtr, Xte, ytr, yte = get_task_splits(df, task)
+    if sparse.issparse(Xtr):
+        Xtr, Xte = Xtr.tocsr(), Xte.tocsr()
+    ytr = pd.Series(np.asarray(ytr)).reset_index(drop=True)
+    yte = pd.Series(np.asarray(yte)).reset_index(drop=True)
+    print(f"\n[{task}] train {Xtr.shape}, test {Xte.shape}, "
+          f"positive rate {ytr.mean():.4f}")
+
     pos_weight = (ytr == 0).sum() / max((ytr == 1).sum(), 1)
-
     rows, preds = [], {}
     for name, model in get_models(pos_weight).items():
         t0 = time.time()
-        if name in ("SVM", "kNN"):                # too slow on the full set
-            idx = np.random.RandomState(RANDOM_STATE).choice(
-                len(Xtr_s), min(SLOW_SUBSAMPLE, len(Xtr_s)), replace=False)
-            model.fit(Xtr_s[idx], ytr[idx])
+        rs = np.random.RandomState(SEED)
+        if name in ("SVM", "kNN"):
+            idx = rs.choice(Xtr.shape[0], min(SLOW_SUBSAMPLE, Xtr.shape[0]), replace=False)
+            model.fit(Xtr[idx], ytr.iloc[idx])
+            p = model.predict(Xte)
+        elif name in DENSE_ONLY:
+            idx = rs.choice(Xtr.shape[0], min(DENSE_SUBSAMPLE, Xtr.shape[0]), replace=False)
+            model.fit(to_dense(Xtr[idx]), ytr.iloc[idx])
+            p = predict_dense_in_chunks(model, Xte)
         else:
-            model.fit(Xtr_s, ytr)
-        p = model.predict(Xte_s)
+            model.fit(Xtr, ytr)
+            p = model.predict(Xte)
         preds[name] = p
-        train_time = round(time.time() - t0, 1)
-        rows.append({"model": name, "task": task_name,
-                     "task_type": "classification", "split_seed": RANDOM_STATE,
+        rows.append({"task": task, "model": name,
                      "accuracy": accuracy_score(yte, p),
-                     "precision": precision_score(yte, p, zero_division=0),
                      "recall": recall_score(yte, p),
-                     "f1_score": f1_score(yte, p),
-                     "roc_auc": roc_auc_score(yte, get_scores(model, Xte_s)),
-                     "mae": None, "rmse": None, "r2": None})
-        print(f"{task_name:14s} {name:20s} F1={rows[-1]['f1_score']:.3f}  "
-              f"({train_time}s)")
+                     "f1": f1_score(yte, p),
+                     "train_time_s": round(time.time() - t0, 1)})
+        print(f"{task:14s} {name:20s} F1={rows[-1]['f1']:.3f} "
+              f"({rows[-1]['train_time_s']}s)")
     return pd.DataFrame(rows), preds, yte
 
-# %% 6. Run both tasks
-fraud_res, fraud_preds, fraud_yte = run_task("fraud")
-late_res, late_preds, late_yte = run_task("late_delivery")
 
-results = pd.concat([fraud_res, late_res], ignore_index=True)
-results.to_csv("results/classification_results.csv", index=False)
-print(results.round(4).to_string(index=False))
+def main():
+    df = load_and_prepare_base()
+    all_res, all_preds, all_y = [], {}, {}
+    for task in TASKS:
+        res, preds, yte = run_task(df, task)
+        all_res.append(res)
+        all_preds[task], all_y[task] = preds, yte
 
-# %% 7. Comparison charts (one per task)
-for task in ["fraud", "late_delivery"]:
-    sub = results[results["task"] == task].set_index("model")[["accuracy", "recall", "f1_score"]]
-    sub.plot(kind="bar", figsize=(10, 5))
-    plt.title(f"Classifier comparison: {task}")
-    plt.ylabel("Score"); plt.ylim(0, 1.05); plt.xticks(rotation=45, ha="right")
-    plt.tight_layout()
-    plt.savefig(f"results/classification_{task}.png", dpi=150)
-    plt.show()
+    results = pd.concat(all_res, ignore_index=True)
+    results.to_csv("results/classification_results.csv", index=False)
+    print("\n", results.round(4).to_string(index=False))
 
-# %% 8. Confusion matrix of the best model (by F1) for each task
-for task, preds, yte in [("fraud", fraud_preds, fraud_yte),
-                         ("late_delivery", late_preds, late_yte)]:
-    best = results[results["task"] == task].sort_values("f1_score", ascending=False).iloc[0]["model"]
-    ConfusionMatrixDisplay(confusion_matrix(yte, preds[best])).plot(cmap="Blues")
-    plt.title(f"{task}: {best}")
-    plt.savefig(f"results/confusion_{task}.png", dpi=150)
-    plt.show()
+    for task in TASKS:
+        sub = results[results["task"] == task].set_index("model")[["accuracy", "recall", "f1"]]
+        sub.plot(kind="bar", figsize=(10, 5))
+        plt.title(f"Classifier comparison: {task}")
+        plt.ylabel("Score"); plt.ylim(0, 1.05)
+        plt.xticks(rotation=45, ha="right"); plt.tight_layout()
+        plt.savefig(f"results/classification_{task}.png", dpi=150)
+        plt.close()
 
-# %% 9. Feature importance check (sanity check for leakage)
-# get_task_splits returns arrays without column names, so we print feature indices.
-Xtr, Xte, ytr, yte = get_task_splits(df, "late_delivery", seed=RANDOM_STATE)
-dt = DecisionTreeClassifier(class_weight="balanced", random_state=RANDOM_STATE).fit(Xtr, ytr)
-top = np.argsort(dt.feature_importances_)[::-1][:10]
-for i in top:
-    print(f"feature #{i}: importance {dt.feature_importances_[i]:.4f}")
-# One feature with importance near 1.0 would suggest leakage.
+        best = sub["f1"].idxmax()
+        ConfusionMatrixDisplay(confusion_matrix(all_y[task], all_preds[task][best])).plot(cmap="Blues")
+        plt.title(f"{task}: {best}")
+        plt.savefig(f"results/confusion_{task}.png", dpi=150)
+        plt.close()
+    print("\nSaved results/classification_results.csv and charts.")
+
+
+if __name__ == "__main__":
+    main()
